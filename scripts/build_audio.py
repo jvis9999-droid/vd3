@@ -403,7 +403,8 @@ def build(manifest_path, assets_dir, out_dir, merge):
         f"({cursor/FPS:.1f}s @ {FPS}fps)")
 
     if merge and scene_mp3s:
-        merged = out_dir / "voiceover_preview.mp3"
+        target_dir = out_dir if out_dir else assets_dir
+        merged = target_dir / "voiceover_preview.mp3"
         merge_audio(scene_mp3s, merged)
         total_dur = wav_duration(merged)
         log(f"voiceover_preview.mp3 total duration: {total_dur:.4f}s ({total_dur:.2f}s)")
