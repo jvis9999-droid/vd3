@@ -82,10 +82,10 @@ def log(msg):
     print(f"[build_audio] {msg}", flush=True)
 
 
-DEFAULT_VOICE = "en-US-AndrewMultilingualNeural"
+DEFAULT_VOICE = "en-US-AndrewNeural"
 DEFAULT_RATE = "+2%"
 DEFAULT_PITCH = "+0Hz"
-GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
+GEMINI_TTS_MODEL = "gemini-1.5-flash"
 FPS = 30
 
 
@@ -139,7 +139,7 @@ def tts_edge(text, out_mp3, out_vtt, voice=DEFAULT_VOICE, rate=DEFAULT_RATE, pit
 
     audio_chunks = []
     last_err = None
-    for attempt in range(3):
+    for attempt in range(10):
         audio_chunks.clear()
 
         async def _run():
@@ -156,7 +156,7 @@ def tts_edge(text, out_mp3, out_vtt, voice=DEFAULT_VOICE, rate=DEFAULT_RATE, pit
             last_err = e
             log(f"edge-tts connection closed (attempt {attempt+1}/3), retrying")
             import time as _t
-            _t.sleep(2 * (attempt + 1))
+            _t.sleep(5 * (attempt + 1))
             continue
         except Exception as e:
             last_err = e
