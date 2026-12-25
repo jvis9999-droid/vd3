@@ -7,7 +7,7 @@ Automatically finds the .mp4 inside reference/, uploads the COMPLETE video to th
 Gemini Files API using the resumable upload protocol
 (https://generativelanguage.googleapis.com/upload/v1beta/files?key=... with
 X-Goog-Upload-Protocol: resumable), polls GET v1beta/files/{file_id} until the
-file state is ACTIVE, calls gemini-2.5-flash with
+file state is ACTIVE, calls gemini-helium with
 "generationConfig": {"mediaResolution": "MEDIA_RESOLUTION_LOW"} so it watches the
 entire video from start to finish, deletes the remote file afterward, and writes
 STYLE_BLUEPRINT.md.
@@ -25,7 +25,7 @@ import urllib.request
 
 API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 UPLOAD_BASE = "https://generativelanguage.googleapis.com/upload/v1beta/files"
-MODEL = "gemini-2.5-flash"
+MODEL = "gemini-helium"
 POLL_INTERVAL = 5
 POLL_TIMEOUT = 300  # seconds
 REFERENCE_DIR = "reference"

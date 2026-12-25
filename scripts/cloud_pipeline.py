@@ -63,7 +63,10 @@ TTS_SLEEP = 1.5
 TTS_MAX_RETRIES = 10
 TTS_MODEL = "gemini-2.5-flash-preview-tts"
 DIRECTOR_MODEL = "gemini-2.5-flash"
-VISION_MODEL = "gemini-2.5-flash"
+VISION_MODEL = "gemini-3.5-flash-lite"
+# Latest-first fallback ladder for the vision relevance gate: busy (503) or
+# quota-hit (429) models are skipped in favour of the next latest available.
+VISION_MODELS = ["gemini-helium", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?key={}"
 WIKIMEDIA_API = "https://commons.wikimedia.org/w/api.php"
 MIN_IMAGE_WIDTH = 1280
@@ -1161,6 +1164,62 @@ def download_media_candidate(candidate, index):
     return asset
 
 
+def _vision_relevant(scene, query, poster_path, index):
+    """Gemini vision gate: does the downloaded frame actually show the scene?
+
+    Returns True (relevant), False (relevant=False -> reject candidate), or
+    None (gate unavailable: no keys / all models busy -> accept on score).
+    Bounded to a few calls per candidate so quota/latency stay sane."""
+    keys = gemini_api_keys()
+    if not keys or not poster_path or not Path(poster_path).exists():
+        return None
+    try:
+        raw = Path(poster_path).read_bytes()
+    except OSError:
+        return None
+    if len(raw) < 1024 or len(raw) > 4_000_000:
+        return None
+    narration = str(scene.get("sentence") or scene.get("narration") or "")[:300]
+    prompt = (
+        "You are a strict stock-footage relevance judge for a documentary. "
+        f"Scene narration: {narration!r}. Search query used: {query!r}. "
+        "Does this frame actually show the specific subject, place or era named "
+        "in the narration/query? Reject generic stand-ins, wrong country/landmark, "
+        "wrong era, and unrelated subjects. "
+        'Answer ONLY JSON: {"relevant": true/false, "reason": "<short>"}'
+    )
+    body = {
+        "contents": [{"parts": [
+            {"text": prompt},
+            {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(raw).decode("ascii")}},
+        ]}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0},
+    }
+    calls = 0
+    for model in VISION_MODELS:
+        for key in keys[:2]:
+            if calls >= 4:
+                return None
+            calls += 1
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+            req = urllib.request.Request(
+                url, data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                text = payload["candidates"][0]["content"]["parts"][0]["text"]
+                verdict = json.loads(text)
+                relevant = bool(verdict.get("relevant"))
+                log(f"Scene {index}: vision gate ({model}) relevant={relevant} - {str(verdict.get('reason', ''))[:100]}")
+                return relevant
+            except Exception as exc:  # busy/quota/parse -> try next model/key
+                log(f"Scene {index}: vision gate {model} failed ({type(exc).__name__}: {str(exc)[:120]}); trying next")
+                continue
+    return None
+
+
 def fetch_one_scene(index, scene, used_ids, used_urls, used_titles):
     """Select + download media for a single scene (runs inside one pool worker).
 
@@ -1240,7 +1299,8 @@ def fetch_one_scene(index, scene, used_ids, used_urls, used_titles):
         )
 
     best, best_query, asset = None, "", None
-    for score, candidate, query in ranked[:5]:
+    _rejected_fallback = None  # (score, candidate, query) top-scored but vision-rejected
+    for score, candidate, query in ranked[:4]:
         if score < MIN_MEDIA_SCORE:
             log(
                 f"Scene {index}: best candidate scored {score:.1f} "
@@ -1251,8 +1311,30 @@ def fetch_one_scene(index, scene, used_ids, used_urls, used_titles):
         except Exception as exc:  # noqa: BLE001 - try the next ranked candidate
             log(f"Scene {index}: download failed ({exc}); trying next candidate")
             continue
+        # Vision relevance gate: metadata scores cannot see the actual frame,
+        # so verify the downloaded poster's content with Gemini before accepting.
+        _poster = MEDIA_DIR / Path(asset.get("poster", "")).name if asset.get("poster") else None
+        _relevant = _vision_relevant(scene, query, _poster, index)
+        if _relevant is False:
+            log(f"Scene {index}: vision gate REJECTED '{query}' -> {asset.get('media')} ({candidate.get('title', '')[:60]}); trying next candidate")
+            if _rejected_fallback is None:
+                _rejected_fallback = (score, candidate, query)
+            asset = None
+            continue
         best, best_query, best_score = candidate, query, score
         break
+    if best is None and _rejected_fallback is not None:
+        # Every gated candidate was rejected: fall back to the top-scored clip
+        # (re-downloaded, since later candidates overwrote its files) so the
+        # render never hard-fails on gate verdicts alone.
+        _fb_score, _fb_candidate, _fb_query = _rejected_fallback
+        log(f"Scene {index}: all vision-gated candidates rejected; using top-scored fallback from '{_fb_query}'")
+        try:
+            asset = download_media_candidate(_fb_candidate, index)
+            best, best_query, best_score = _fb_candidate, _fb_query, _fb_score
+        except Exception as exc:  # noqa: BLE001
+            log(f"Scene {index}: fallback re-download failed ({exc})")
+            asset = None
     if not asset or not best:
         raise RuntimeError(f"Could not download licensed media for scene {index}")
 
